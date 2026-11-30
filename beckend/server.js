@@ -1,6 +1,7 @@
 import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
+import { randomUUID } from "crypto";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -10,6 +11,13 @@ import {
   Preference,
   Payment,
 } from "mercadopago";
+
+import {
+  montarItensPedido,
+  pagamentoConfere,
+  idPagamentoDoAviso,
+  diaDaSemanaBrasil,
+} from "./pedidos.js";
 
 dotenv.config();
 
@@ -45,10 +53,38 @@ const CARDAPIO_FILE = path.join(
 );
 
 /* =========================================================
-   PEDIDOS
+   PEDIDOS — SUPABASE (persistência principal)
+   Variáveis no Render: SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY
    ========================================================= */
 
-const pedidosDB = new Map();
+const SUPABASE_URL = process.env.SUPABASE_URL;
+const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+if (!SUPABASE_URL || !SUPABASE_KEY) {
+  console.error(
+    "ERRO CRÍTICO: SUPABASE_URL ou SUPABASE_SERVICE_ROLE_KEY não definidos!"
+  );
+}
+
+async function db(caminho, { method = "GET", body, prefer } = {}) {
+  const resposta = await fetch(`${SUPABASE_URL}/rest/v1/${caminho}`, {
+    method,
+    headers: {
+      apikey: SUPABASE_KEY,
+      Authorization: `Bearer ${SUPABASE_KEY}`,
+      "Content-Type": "application/json",
+      Prefer: prefer || "return=representation",
+    },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  const texto = await resposta.text();
+  if (!resposta.ok) {
+    throw new Error(`Supabase ${method} ${caminho} [${resposta.status}]: ${texto}`);
+  }
+  return texto ? JSON.parse(texto) : null;
+}
+
+const ref = (v) => encodeURIComponent(v);
 
 /* =========================================================
    CARDÁPIO
@@ -361,263 +397,234 @@ app.put(
 );
 
 /* =========================================================
-   MERCADO PAGO
+   MERCADO PAGO — CRIAR PREFERÊNCIA
+   Preços e taxa calculados no servidor; o navegador só envia
+   nomes e quantidades.
    ========================================================= */
 
-app.post(
-  "/criar-preferencia",
-  async (req, res) => {
-    try {
-      const { items, cliente } = req.body;
+app.post("/criar-preferencia", async (req, res) => {
+  const { items, cliente } = req.body || {};
 
-      if (
-        !items ||
-        !Array.isArray(items) ||
-        items.length === 0
-      ) {
-        return res.status(400).json({
-          error:
-            "Nenhum item enviado no carrinho.",
-        });
-      }
-
-      const formattedItems =
-        items.map((item) => ({
-          title: String(
-            item.name || "Produto"
-          ),
-
-          quantity: Number(
-            item.quantity || 1
-          ),
-
-          unit_price: Number(
-            item.price || 0
-          ),
-
-          currency_id: "BRL",
-        }));
-
-      const externalReference =
-        `PEDIDO-${Date.now()}`;
-
-      const preference =
-        new Preference(client);
-
-      const result =
-        await preference.create({
-          body: {
-            items: formattedItems,
-
-         
-
-            external_reference:
-              externalReference,
-
-            back_urls: {
-              success: "https://sabor-real-lanches.vercel.app/",
-              pending: "https://sabor-real-lanches.vercel.app/",
-              failure: "https://sabor-real-lanches.vercel.app/",
-            },
-          notification_url: "https://sabor-real-lanches.onrender.com/webhook",
-            auto_return: "approved",
-          },
-        });
-
-      pedidosDB.set(
-        externalReference,
-        {
-          external_reference:
-            externalReference,
-
-          items: formattedItems,
-
-          cliente: cliente || {
-            nome: "",
-            telefone: "",
-            endereco: "",
-          },
-
-          status: "pending",
-
-          createdAt: new Date(),
-        }
-      );
-
-    console.log(
-  "[PREFERÊNCIA COMPLETA]",
-  JSON.stringify(result, null, 2)
-);
-
-      return res.json({
-        init_point:
-          result.init_point,
-
-        external_reference:
-          externalReference,
-      });
-    } catch (error) {
-      console.error(
-        "Erro detalhado do Mercado Pago ao criar preferência:",
-        error
-      );
-
-      return res.status(500).json({
-        error:
-          error.message ||
-          "Erro interno ao processar pagamento",
-      });
-    }
+  let pedido;
+  try {
+    pedido = montarItensPedido(
+      items,
+      cliente,
+      carregarCardapio(),
+      diaDaSemanaBrasil()
+    );
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
   }
-);
+
+  const externalReference = `PEDIDO-${randomUUID()}`;
+
+  const clienteSeguro = {
+    nome: String(cliente?.nome || "").slice(0, 120),
+    telefone: String(cliente?.telefone || "").slice(0, 30),
+    endereco: String(cliente?.endereco || "").slice(0, 400),
+  };
+
+  try {
+    await db("pedidos", {
+      method: "POST",
+      body: {
+        external_reference: externalReference,
+        items: pedido.items,
+        total: pedido.total,
+        cliente: clienteSeguro,
+        status_pagamento: "pending",
+        status_preparo: "aguardando_pagamento",
+      },
+    });
+  } catch (error) {
+    console.error("[PEDIDO] Falha ao gravar no Supabase:", error.message);
+    return res.status(500).json({ error: "Não foi possível registrar o pedido." });
+  }
+
+  try {
+    const result = await new Preference(client).create({
+      body: {
+        items: pedido.items,
+        external_reference: externalReference,
+        back_urls: {
+          success: "https://sabor-real-lanches.vercel.app/",
+          pending: "https://sabor-real-lanches.vercel.app/",
+          failure: "https://sabor-real-lanches.vercel.app/",
+        },
+        notification_url: "https://sabor-real-lanches.onrender.com/webhook",
+        auto_return: "approved",
+      },
+    });
+
+    console.log(`[PREFERÊNCIA] ${externalReference} total R$ ${pedido.total}`);
+
+    return res.json({
+      init_point: result.init_point,
+      external_reference: externalReference,
+      total: pedido.total,
+    });
+  } catch (error) {
+    console.error("Erro do Mercado Pago ao criar preferência:", error);
+    return res.status(500).json({
+      error: error.message || "Erro interno ao processar pagamento",
+    });
+  }
+});
+
+/* =========================================================
+   CONFIRMAR PAGAMENTO
+   Consulta o pagamento real no Mercado Pago, localiza o pedido
+   pelo external_reference e confere status, moeda e valor.
+   ========================================================= */
+
+async function confirmarPagamento(paymentId) {
+  let pagamento;
+  try {
+    pagamento = await new Payment(client).get({ id: paymentId });
+  } catch (error) {
+    if (error?.status === 404) {
+      console.warn(`[WEBHOOK] Pagamento ${paymentId} não existe no Mercado Pago.`);
+      return;
+    }
+    throw error;
+  }
+
+  const externalReference = pagamento.external_reference;
+  if (!externalReference) {
+    console.warn(`[WEBHOOK] Pagamento ${paymentId} sem external_reference.`);
+    return;
+  }
+
+  const [pedido] = await db(
+    `pedidos?external_reference=eq.${ref(externalReference)}&select=*`
+  );
+
+  if (!pedido) {
+    console.warn(`[WEBHOOK] Pedido ${externalReference} não encontrado.`);
+    return;
+  }
+
+  if (pagamento.status === "approved") {
+    if (!pagamentoConfere(pagamento, pedido)) {
+      console.error(
+        `[WEBHOOK] Valor divergente no pedido ${externalReference}: ` +
+          `pago ${pagamento.currency_id} ${pagamento.transaction_amount}, esperado BRL ${pedido.total}. Não aprovado.`
+      );
+      return;
+    }
+
+    const atualizados = await db(
+      `pedidos?id=eq.${pedido.id}&status_pagamento=neq.approved`,
+      {
+        method: "PATCH",
+        body: {
+          status_pagamento: "approved",
+          payment_id: String(paymentId),
+          status_preparo: "recebido",
+        },
+      }
+    );
+
+    if (atualizados.length > 0) {
+      console.log(`[PEDIDO APROVADO] ${externalReference} (pagamento ${paymentId})`);
+    }
+    return;
+  }
+
+  if (
+    (pagamento.status === "refunded" || pagamento.status === "charged_back") &&
+    pedido.payment_id === String(paymentId)
+  ) {
+    await db(`pedidos?id=eq.${pedido.id}`, {
+      method: "PATCH",
+      body: { status_pagamento: pagamento.status },
+    });
+    console.log(`[PEDIDO ${pagamento.status.toUpperCase()}] ${externalReference}`);
+    return;
+  }
+
+  console.log(
+    `[WEBHOOK] Pagamento ${paymentId} do pedido ${externalReference} está "${pagamento.status}". Nada alterado.`
+  );
+}
 
 /* =========================================================
    WEBHOOK MERCADO PAGO
    ========================================================= */
 
-app.post(
-  "/webhook",
-  async (req, res) => {
-    res
-      .status(200)
-      .send("Webhook recebido");
+app.post("/webhook", async (req, res) => {
+  const paymentId = idPagamentoDoAviso(req.body, req.query);
 
-    try {
-      const notification =
-        req.body;
-
-      console.log(
-        "[WEBHOOK] Notificação recebida:",
-        JSON.stringify(
-          notification
-        )
-      );
-
-      const topic =
-        notification.type ||
-        notification.topic;
-
-      let paymentId = null;
-
-      if (
-        topic === "payment" ||
-        notification.action ===
-        "payment.created" ||
-        notification.action ===
-        "payment.updated"
-      ) {
-        paymentId =
-          notification.data?.id ||
-          notification.id;
-      }
-
-      if (!paymentId) {
-        console.log(
-          "[WEBHOOK] Notificação ignorada (sem ID de pagamento válido)."
-        );
-
-        return;
-      }
-
-      let paymentStatus =
-        "approved";
-
-      let externalReference =
-        null;
-
-      try {
-        console.log(
-          `[WEBHOOK] Consultando detalhes para o pagamento ID: ${paymentId}`
-        );
-
-        const paymentClient =
-          new Payment(client);
-
-        const paymentInfo =
-          await paymentClient.get({
-            id: paymentId,
-          });
-
-        paymentStatus =
-          paymentInfo.status;
-
-        externalReference =
-          paymentInfo.external_reference;
-      } catch (apiError) {
-        console.warn(
-          "[WEBHOOK AVISO] Falha ao buscar ID na API do MP. Usando fallback."
-        );
-
-        const primeiroPedido =
-          Array.from(
-            pedidosDB.values()
-          ).find(
-            (p) =>
-              p.status === "pending"
-          );
-
-        if (primeiroPedido) {
-          externalReference =
-            primeiroPedido.external_reference;
-        }
-      }
-
-      if (
-        externalReference &&
-        pedidosDB.has(
-          externalReference
-        )
-      ) {
-        const pedido =
-          pedidosDB.get(
-            externalReference
-          );
-
-        pedido.status =
-          paymentStatus;
-
-        pedido.paymentId =
-          paymentId;
-
-        pedidosDB.set(
-          externalReference,
-          pedido
-        );
-
-        console.log(
-          `[PEDIDO ATUALIZADO] O pedido ${externalReference} agora está com status: ${paymentStatus}`
-        );
-      } else {
-        console.warn(
-          "[WEBHOOK] Nenhum pedido pendente correspondente encontrado para atualizar."
-        );
-      }
-    } catch (error) {
-      console.error(
-        "[WEBHOOK ERRO]:",
-        error.message || error
-      );
-    }
+  if (!paymentId) {
+    return res.status(200).send("Ignorado");
   }
-);
+
+  try {
+    await confirmarPagamento(paymentId);
+    return res.status(200).send("OK");
+  } catch (error) {
+    console.error("[WEBHOOK ERRO]:", error.message || error);
+    // 500 faz o Mercado Pago tentar de novo.
+    return res.status(500).send("Erro");
+  }
+});
 
 /* =========================================================
-   PEDIDOS
+   PEDIDOS — LEITURA E ATUALIZAÇÃO
    ========================================================= */
 
-app.get(
-  "/pedidos",
-  (req, res) => {
-    const listaPedidos =
-      Array.from(
-        pedidosDB.values()
-      );
+app.get("/pedidos", async (req, res) => {
+  try {
+    const linhas = await db("pedidos?select=*&order=created_at.desc&limit=500");
 
     return res.json(
-      listaPedidos
+      linhas.map((p) => ({
+        id: p.id,
+        external_reference: p.external_reference,
+        items: p.items,
+        total: Number(p.total),
+        cliente: p.cliente,
+        status: p.status_pagamento,
+        statusPreparo: p.status_preparo,
+        paymentId: p.payment_id,
+        createdAt: p.created_at,
+      }))
     );
+  } catch (error) {
+    console.error("[PEDIDOS] Erro ao ler:", error.message);
+    return res.status(500).json({ error: "Erro ao buscar pedidos." });
   }
-);
+});
+
+const STATUS_PREPARO = [
+  "aguardando_pagamento",
+  "recebido",
+  "em_producao",
+  "saiu_para_entrega",
+  "finalizado",
+  "cancelado",
+];
+
+app.patch("/pedidos/:ref/preparo", async (req, res) => {
+  const status = String(req.body?.status_preparo || "");
+  if (!STATUS_PREPARO.includes(status)) {
+    return res.status(400).json({ error: "Status de preparo inválido." });
+  }
+  try {
+    const atualizados = await db(
+      `pedidos?external_reference=eq.${ref(req.params.ref)}`,
+      { method: "PATCH", body: { status_preparo: status } }
+    );
+    if (atualizados.length === 0) {
+      return res.status(404).json({ error: "Pedido não encontrado." });
+    }
+    return res.json({ success: true, status_preparo: status });
+  } catch (error) {
+    console.error("[PEDIDOS] Erro ao atualizar:", error.message);
+    return res.status(500).json({ error: "Erro ao atualizar pedido." });
+  }
+});
 
 /* =========================================================
    SERVIDOR
