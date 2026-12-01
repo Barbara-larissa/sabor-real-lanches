@@ -498,6 +498,8 @@ async function confirmarPagamento(paymentId) {
     throw error;
   }
 
+  if (String(pagamento.id) !== String(paymentId)) return;
+
   const externalReference = pagamento.external_reference;
   if (!externalReference) {
     console.warn(`[WEBHOOK] Pagamento ${paymentId} sem external_reference.`);

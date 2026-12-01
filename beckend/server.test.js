@@ -82,7 +82,7 @@ test('rotas reais: proteção, persistência simulada e confirmação sem pagame
       } finally { process.env.MP_WEBHOOK_SECRET = saved; }
     });
     await t.test('pagamento pendente e divergências de valor, moeda e referência nunca aprovam', async () => {
-      for (const patch of [{ status: 'pending' }, { transaction_amount: 1 }, { currency_id: 'USD' }, { external_reference: 'PEDIDO-outro' }]) {
+      for (const patch of [{ id: 456 }, { status: 'pending' }, { transaction_amount: 1 }, { currency_id: 'USD' }, { external_reference: 'PEDIDO-outro' }]) {
         const saved = payment; payment = { ...saved, ...patch };
         await call('/webhook?data.id=123', { data: { id: '999' } }, signed('123'));
         assert.equal(row.status_pagamento, 'pending'); assert.equal(writes, 0);
