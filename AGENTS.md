@@ -14,3 +14,6 @@
 - Prices and delivery fee are computed server-side in beckend/pedidos.js; browser prices are ignored. Why: prevents tampering.
 - Webhook approves only after fetching the payment from Mercado Pago and matching external_reference, BRL and amount. Why: never trust the notification.
 - Tests: `node --test beckend/pedidos.test.js`.
+- Admin endpoints validate Supabase Auth and the caller's own user_roles row before service-role access; browser guards alone are not authorization.
+- Verify the signed query payment ID before webhook processing; use guarded pending-to-approved writes to prevent duplicate fulfillment.
+- Checkout return confirms an order reference stored by the browser through the backend; URL status parameters never grant payment approval.
