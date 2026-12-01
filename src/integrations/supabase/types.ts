@@ -16,23 +16,24 @@ export type Database = {
     Tables: {
       pedidos: {
         Row: {
-          cliente: Json
+          cliente: NonNullable<Json>
           created_at: string
           external_reference: string
           id: string
-          items: Json
+          items: NonNullable<Json>
           payment_id: string | null
           status_pagamento: string
           status_preparo: string
           total: number
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
-          cliente?: Json
+          cliente?: NonNullable<Json>
           created_at?: string
           external_reference: string
           id?: string
-          items?: Json
+          items?: NonNullable<Json>
           payment_id?: string | null
           status_pagamento?: string
           status_preparo?: string
@@ -40,11 +41,11 @@ export type Database = {
           updated_at?: string
         }
         Update: {
-          cliente?: Json
+          cliente?: NonNullable<Json>
           created_at?: string
           external_reference?: string
           id?: string
-          items?: Json
+          items?: NonNullable<Json>
           payment_id?: string | null
           status_pagamento?: string
           status_preparo?: string
