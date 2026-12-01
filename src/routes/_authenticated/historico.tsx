@@ -6,9 +6,18 @@ import {
   CheckCircle2,
 } from "lucide-react";
 
-import AdminSidebar from "../components/admin/AdminSidebar";
+import AdminSidebar from "@/components/admin/AdminSidebar";
 
-export const Route = createFileRoute("/historico")({
+export const Route = createFileRoute("/_authenticated/historico")({
+  head: () => ({ meta: [
+    { title: 'Histórico de vendas | Sabor Real' },
+    { name: 'description', content: 'Histórico administrativo da Sabor Real Lanches.' },
+    { property: 'og:title', content: 'Histórico de vendas | Sabor Real' },
+    { property: 'og:description', content: 'Histórico administrativo da Sabor Real Lanches.' },
+    { property: 'og:type', content: 'website' },
+    { name: 'twitter:card', content: 'summary' },
+    { name: 'robots', content: 'noindex, nofollow' },
+  ] }),
   component: HistoricoPage,
 });
 

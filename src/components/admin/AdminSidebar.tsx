@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
+import { useQueryClient } from '@tanstack/react-query';
+import { supabase } from '@/integrations/supabase/client';
+import { adminFetch } from '@/lib/admin/api';
 
 import {
   ShoppingBag,
@@ -28,6 +31,8 @@ interface Pedido {
 export default function AdminSidebar({
   onConfiguracoes,
 }: AdminSidebarProps) {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
   // =====================================================
   // CONTADORES
   // =====================================================
@@ -44,7 +49,7 @@ export default function AdminSidebar({
   useEffect(() => {
     const carregarContadores = async () => {
       try {
-        const response = await fetch(
+        const response = await adminFetch(
           "https://sabor-real-lanches.onrender.com/pedidos"
         );
 
@@ -349,6 +354,12 @@ export default function AdminSidebar({
 
         <button
           type="button"
+          onClick={async () => {
+            await queryClient.cancelQueries();
+            queryClient.clear();
+            await supabase.auth.signOut();
+            await navigate({ to: '/auth', replace: true });
+          }}
           className="w-full flex items-center justify-center gap-3 rounded-lg px-4 py-3 text-red-400 hover:bg-red-600 hover:text-white transition font-medium group"
         >
           <LogOut

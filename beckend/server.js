@@ -5,6 +5,7 @@ import { randomUUID } from "crypto";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import { assinaturaValida, protegerAdmin } from './seguranca.js';
 
 import {
   MercadoPagoConfig,
@@ -25,10 +26,15 @@ dotenv.config();
    CONFIGURAÇÃO
    ========================================================= */
 
-const app = express();
+export const app = express();
 
 app.use(cors());
 app.use(express.json());
+
+const adminOnly = protegerAdmin({
+  url: process.env.SUPABASE_URL,
+  publicKey: process.env.SUPABASE_PUBLISHABLE_KEY,
+});
 
 if (!process.env.MP_ACCESS_TOKEN) {
   console.error(
@@ -71,7 +77,7 @@ async function db(caminho, { method = "GET", body, prefer } = {}) {
     method,
     headers: {
       apikey: SUPABASE_KEY,
-      Authorization: `Bearer ${SUPABASE_KEY}`,
+      ...(SUPABASE_KEY?.startsWith('sb_') ? {} : { Authorization: `Bearer ${SUPABASE_KEY}` }),
       "Content-Type": "application/json",
       Prefer: prefer || "return=representation",
     },
@@ -259,6 +265,7 @@ app.get("/cardapio", (req, res) => {
 
 app.put(
   "/cardapio/:nome",
+  adminOnly,
   (req, res) => {
     try {
       const nomeProduto =
@@ -465,9 +472,9 @@ app.post("/criar-preferencia", async (req, res) => {
       total: pedido.total,
     });
   } catch (error) {
-    console.error("Erro do Mercado Pago ao criar preferência:", error);
+    console.error("Erro do Mercado Pago ao criar preferência; status:", error?.status || 'indisponível');
     return res.status(500).json({
-      error: error.message || "Erro interno ao processar pagamento",
+      error: "Não foi possível iniciar o pagamento.",
     });
   }
 });
@@ -479,6 +486,7 @@ app.post("/criar-preferencia", async (req, res) => {
    ========================================================= */
 
 async function confirmarPagamento(paymentId) {
+  if (!/^\d+$/.test(String(paymentId))) return;
   let pagamento;
   try {
     pagamento = await new Payment(client).get({ id: paymentId });
@@ -515,7 +523,7 @@ async function confirmarPagamento(paymentId) {
     }
 
     const atualizados = await db(
-      `pedidos?id=eq.${pedido.id}&status_pagamento=neq.approved`,
+      `pedidos?id=eq.${pedido.id}&status_pagamento=eq.pending`,
       {
         method: "PATCH",
         body: {
@@ -554,7 +562,13 @@ async function confirmarPagamento(paymentId) {
    ========================================================= */
 
 app.post("/webhook", async (req, res) => {
-  const paymentId = idPagamentoDoAviso(req.body, req.query);
+  const secret = process.env.MP_WEBHOOK_SECRET;
+  if (!secret) return res.status(503).send('Webhook não configurado');
+  if (!assinaturaValida(req.headers, req.query, secret)) {
+    return res.status(401).send('Assinatura inválida');
+  }
+  // Only trust the signed query ID, never an unsigned body ID.
+  const paymentId = idPagamentoDoAviso({}, { type: 'payment', 'data.id': req.query['data.id'] });
 
   if (!paymentId) {
     return res.status(200).send("Ignorado");
@@ -570,11 +584,36 @@ app.post("/webhook", async (req, res) => {
   }
 });
 
+// The unguessable order reference is returned only to the buyer at checkout.
+// Return no customer details and never use a status supplied by the browser.
+app.post('/confirmar-pagamento', async (req, res) => {
+  const reference = req.body?.external_reference;
+  if (typeof reference !== 'string' || !/^PEDIDO-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(reference)) {
+    return res.status(400).json({ error: 'Referência inválida.' });
+  }
+  try {
+    const [pedido] = await db(`pedidos?external_reference=eq.${ref(reference)}&select=id,external_reference,total,status_pagamento,payment_id`);
+    if (!pedido) return res.status(404).json({ error: 'Pedido não encontrado.' });
+    const search = await new Payment(client).search({ options: {
+      external_reference: reference, sort: 'date_created', criteria: 'desc', limit: 50,
+    } });
+    for (const payment of search.results || []) {
+      if (payment.status === 'approved' && payment.external_reference === reference && /^\d+$/.test(String(payment.id))) {
+        await confirmarPagamento(payment.id);
+      }
+    }
+    const [atual] = await db(`pedidos?external_reference=eq.${ref(reference)}&select=status_pagamento`);
+    return res.json({ approved: atual?.status_pagamento === 'approved' });
+  } catch {
+    return res.status(503).json({ error: 'Não foi possível confirmar o pagamento. Tente novamente.' });
+  }
+});
+
 /* =========================================================
    PEDIDOS — LEITURA E ATUALIZAÇÃO
    ========================================================= */
 
-app.get("/pedidos", async (req, res) => {
+app.get("/pedidos", adminOnly, async (req, res) => {
   try {
     const linhas = await db("pedidos?select=*&order=created_at.desc&limit=500");
 
@@ -606,7 +645,7 @@ const STATUS_PREPARO = [
   "cancelado",
 ];
 
-app.patch("/pedidos/:ref/preparo", async (req, res) => {
+app.patch("/pedidos/:ref/preparo", adminOnly, async (req, res) => {
   const status = String(req.body?.status_preparo || "");
   if (!STATUS_PREPARO.includes(status)) {
     return res.status(400).json({ error: "Status de preparo inválido." });
@@ -633,7 +672,7 @@ app.patch("/pedidos/:ref/preparo", async (req, res) => {
 const PORT =
   process.env.PORT || 3001;
 
-app.listen(
+if (process.argv[1] === __filename) app.listen(
   PORT,
   () => {
     console.log(

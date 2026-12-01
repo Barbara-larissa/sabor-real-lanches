@@ -15,6 +15,7 @@ import {
     Pencil,
     ImagePlus,
 } from "lucide-react";
+import { adminFetch } from '@/lib/admin/api';
 
 import {
     lanches,
@@ -294,7 +295,7 @@ export default function CardapioConfig() {
             produto: ProdutoAdmin
         ) => {
             const resposta =
-                await fetch(
+                await adminFetch(
                     `${API_URL}/cardapio/${encodeURIComponent(
                         produto.nome
                     )}`,

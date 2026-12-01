@@ -218,22 +218,27 @@ const [pagamentoAprovado, setPagamentoAprovado] = useState(false);
  useEffect(() => {
   let ativo = true;
 
-  // Verifica se o cliente voltou do Mercado Pago com pagamento aprovado
+  // URL status is not evidence of payment. Confirm the buyer's stored reference.
   const params = new URLSearchParams(window.location.search);
 
   const status =
     params.get("status") ||
     params.get("collection_status");
 
-  if (status === "approved") {
-    setPagamentoAprovado(true);
-
-    // Limpa os parâmetros da URL sem recarregar a página
-    window.history.replaceState(
-      {},
-      document.title,
-      window.location.pathname
-    );
+  const reference = sessionStorage.getItem('sabor-real-pedido-pendente');
+  if (reference && status) {
+    fetch('https://sabor-real-lanches.onrender.com/confirmar-pagamento', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ external_reference: reference }),
+    }).then(async response => {
+      if (!response.ok) return;
+      const confirmation = await response.json();
+      if (ativo && confirmation.approved === true) {
+        setPagamentoAprovado(true);
+        sessionStorage.removeItem('sabor-real-pedido-pendente');
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
+    }).catch(() => { /* Keep unconfirmed; do not claim success on failures. */ });
   }
 
   const sincronizarCardapio = async () => {
@@ -875,6 +880,9 @@ const [pagamentoAprovado, setPagamentoAprovado] = useState(false);
                     const data = await response.json();
 
                     if (data.init_point) {
+                      if (typeof data.external_reference === 'string') {
+                        sessionStorage.setItem('sabor-real-pedido-pendente', data.external_reference);
+                      }
                       window.location.href = data.init_point;
                     } else {
                       console.error(

@@ -1,16 +1,27 @@
 import { useState } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Outlet, useLocation } from "@tanstack/react-router";
 
 import AdminSidebar from "@/components/admin/AdminSidebar";
 import OrdersGrid from "@/components/admin/OrdersGrid";
-import CardapioConfig from "../components/admin/CardapioConfig";
+import CardapioConfig from "@/components/admin/CardapioConfig";
 
-export const Route = createFileRoute("/admin")({
+export const Route = createFileRoute("/_authenticated/admin")({
+  head: () => ({ meta: [
+    { title: 'Painel administrativo | Sabor Real' },
+    { name: 'description', content: 'Gestão de pedidos e cardápio da Sabor Real Lanches.' },
+    { property: 'og:title', content: 'Painel administrativo | Sabor Real' },
+    { property: 'og:description', content: 'Gestão de pedidos e cardápio da Sabor Real Lanches.' },
+    { property: 'og:type', content: 'website' },
+    { name: 'twitter:card', content: 'summary' },
+    { name: 'robots', content: 'noindex, nofollow' },
+  ] }),
   component: AdminPage,
 });
 
 function AdminPage() {
   const [configuracoesAberta, setConfiguracoesAberta] = useState(false);
+  const location = useLocation();
+  if (location.pathname !== "/admin" && location.pathname !== "/admin/") return <Outlet />;
 
   return (
     <main className="min-h-screen bg-[#121212] text-white flex flex-col md:flex-row md:items-start">
@@ -65,6 +76,7 @@ function AdminPage() {
           </>
         )}
       </section>
+      <Outlet />
     </main>
   );
 }

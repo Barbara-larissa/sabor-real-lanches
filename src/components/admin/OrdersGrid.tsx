@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import OrderCard, { type OrderData } from "./OrderCard";
+import { adminFetch } from '@/lib/admin/api';
 
 const API_URL = "https://sabor-real-lanches.onrender.com";
 
@@ -13,7 +14,7 @@ export default function OrdersGrid() {
     try {
       setErro("");
 
-      const response = await fetch(`${API_URL}/pedidos`);
+      const response = await adminFetch(`${API_URL}/pedidos`);
 
       if (!response.ok) {
         throw new Error("Erro ao buscar pedidos.");

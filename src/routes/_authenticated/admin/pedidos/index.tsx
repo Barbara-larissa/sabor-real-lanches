@@ -1,7 +1,16 @@
 import { createFileRoute } from "@tanstack/react-router";
 import AdminSidebar from "@/components/admin/AdminSidebar";
 
-export const Route = createFileRoute("/admin/pedidos/")({
+export const Route = createFileRoute("/_authenticated/admin/pedidos/")({
+  head: () => ({ meta: [
+    { title: 'Pedidos administrativos | Sabor Real' },
+    { name: 'description', content: 'Pedidos da Sabor Real Lanches.' },
+    { property: 'og:title', content: 'Pedidos administrativos | Sabor Real' },
+    { property: 'og:description', content: 'Pedidos da Sabor Real Lanches.' },
+    { property: 'og:type', content: 'website' },
+    { name: 'twitter:card', content: 'summary' },
+    { name: 'robots', content: 'noindex, nofollow' },
+  ] }),
   component: AdminPage,
 });
 
